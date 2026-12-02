@@ -825,9 +825,65 @@ function openEditChildModal(childId){
     }catch(e){ alert('Could not remove: ' + e.message); }
   });
 }
+/* ---- Age rule: a child can get toys from their own age group or YOUNGER, never older ---- */
+const DEPT_AGE_LEVEL = { 'INF':0, 'G2-6':1, 'B2-6':1, 'G7-12':2, 'B7-12':2, 'TG':3, 'TB':3 };
+const AGE_LEVEL_NAMES = ['Infant', '2-6 year old', '7-12 year old', 'Teen'];
+function deptAgeLevel(deptCode){
+  if(!deptCode) return null;
+  if(Object.prototype.hasOwnProperty.call(DEPT_AGE_LEVEL, deptCode)) return DEPT_AGE_LEVEL[deptCode];
+  const name = String(deptName(deptCode)||'').toLowerCase();
+  if(/infant|baby/.test(name)) return 0;
+  if(/teen/.test(name)) return 3;
+  if(/7\s*-\s*12/.test(name)) return 2;
+  if(/2\s*-\s*6/.test(name)) return 1;
+  return null; // Misc / unknown department = no age limit
+}
+function childAgeLevel(age){
+  if(age===''||age==null) return null;
+  const a = Number(age);
+  if(isNaN(a)) return null;
+  if(a < 2) return 0;
+  if(a <= 6) return 1;
+  if(a <= 12) return 2;
+  return 3;
+}
+function deptForScannedCode(code){
+  const q = String(code||'').trim().toUpperCase();
+  const item = state.inventory.find(i=>String(i.code).toUpperCase()===q);
+  if(item) return item.dept;
+  // Category sticker codes look like DEPT-TIER, e.g. TG-M
+  for(const d of state.departments){
+    const prefix = String(d.code).toUpperCase() + '-';
+    if(q.startsWith(prefix) && state.tiers.some(t=>String(t.code).toUpperCase()===q.slice(prefix.length))) return d.code;
+  }
+  return null;
+}
+// Returns null if OK, or info about why the toy is too old for this child.
+function checkAgeRule(child, code){
+  const kidLevel = childAgeLevel(child.age);
+  if(kidLevel===null) return null;          // no age entered for the child, so it can't be checked
+  const dept = deptForScannedCode(code);
+  const itemLevel = deptAgeLevel(dept);
+  if(itemLevel===null) return null;          // Misc or unknown department, allowed
+  return itemLevel > kidLevel ? { dept, kidLevel } : null;
+}
+function showAgeBlocked(child, info){
+  try{ navigator.vibrate && navigator.vibrate([80,60,80]); }catch(e){}
+  const who = child.name || 'This child';
+  openModal(`
+    <div class="modal-head"><h3>Too old for this child</h3><button class="close-x" id="scan-close">&times;</button></div>
+    <div class="banner banner-warn">This toy is from <b>${deptName(info.dept)}</b>. ${who} is age ${child.age}, so they can only get <b>${AGE_LEVEL_NAMES[info.kidLevel]}</b> toys or younger. Please put it back and pick a different toy.</div>
+    <button class="btn btn-primary" id="age-retry-scan" style="margin-top:10px;">Scan a different toy</button>
+  `, {center:true});
+  document.getElementById('scan-close').addEventListener('click', closeModal);
+  document.getElementById('age-retry-scan').addEventListener('click', ()=>{ closeModal(); openScanner(processCheckoutCode, {title:'Scan a toy'}); });
+}
+
 async function processCheckoutCode(code){
   const child = getChild(activeChildId);
   if(!child) return;
+  const ageBlock = checkAgeRule(child, code);
+  if(ageBlock){ showAgeBlocked(child, ageBlock); return; }
   try{
     const result = await api('checkoutScan', { childId: child.id, code, volunteer: volunteerName, override:false });
     if(result.notFound){
